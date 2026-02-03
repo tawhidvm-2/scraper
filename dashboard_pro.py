@@ -19,6 +19,16 @@ from selenium.webdriver.common.by import By
 OUTPUT_FILE = "leads_database.csv"
 VIDEO_FILE = "mission_recording.mp4"
 TEMP_IMG_FOLDER = "temp_frames"
+BLOCKED_TITLES = [
+    "checking your browser",
+    "just a moment",
+    "access denied",
+    "security check",
+    "challenge",
+    "attention required",
+    "403 forbidden",
+]
+EXCLUDED_EMAIL_PARTS = {".png", ".jpg", ".jpeg", ".gif", "wix", "example", "sentry", "domain"}
 
 # --- PAGE SETUP ---
 st.set_page_config(page_title="NotNahid Intel", page_icon="🕵️", layout="wide")
@@ -97,13 +107,44 @@ def make_video():
         return True
     return False
 
-def run_spider_gui(keyword, max_leads_limit, record_screen):
+def normalize_phone(raw_phone):
+    digits = re.sub(r"\D", "", raw_phone)
+    if digits.startswith("88"):
+        digits = digits[2:]
+    if digits.startswith("0"):
+        digits = digits[1:]
+    return f"+88{digits}" if digits else ""
+
+def is_blocked_title(title):
+    return any(k in title.lower() for k in BLOCKED_TITLES)
+
+def extract_contacts(driver, domain_filter=None):
+    text = driver.find_element(By.TAG_NAME, "body").text
+    page_source = driver.page_source
+
+    emails = list(set(re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", text)))
+    emails = [e for e in emails if not any(x in e for x in EXCLUDED_EMAIL_PARTS)]
+    if domain_filter:
+        emails = [e for e in emails if e.lower().endswith(f"@{domain_filter}")]
+
+    phones = list(set(re.findall(r"(?:\+88|88)?(01[3-9]\d{8})", text.replace("-", "").replace(" ", ""))))
+    phones = [normalize_phone(p) for p in phones]
+    phones = [p for p in phones if p]
+
+    whatsapps = list(set(re.findall(r"wa\.me/(\d+)", page_source)))
+    whatsapps = [normalize_phone(p) for p in whatsapps]
+    whatsapps = [p for p in whatsapps if p]
+    return emails, phones, whatsapps
+
+def run_spider_gui(keyword, max_leads_limit, record_screen, filter_by_domain, show_errors):
     # UI Layout for Live Feed
     col1, col2 = st.columns([1, 2])
     with col1:
         status_text = st.empty()
         progress_bar = st.progress(0)
         log_box = st.empty()
+        stats_box = st.empty()
+        error_box = st.empty()
     with col2:
         cctv_display = st.empty()
 
@@ -116,6 +157,7 @@ def run_spider_gui(keyword, max_leads_limit, record_screen):
     visit_queue = deque()
     visited_urls = set()
     frame_count = 0
+    errors = 0
     
     # HARVEST PHASE
     status_text.markdown("### 📡 Phase 1: Scanning Network...")
@@ -141,32 +183,34 @@ def run_spider_gui(keyword, max_leads_limit, record_screen):
     while visit_queue and len(leads_data) < max_leads_limit:
         url, depth, title = visit_queue.popleft()
         processed += 1
-        
-        # Update UI
         progress_val = min(int((processed / (total_targets + 10)) * 100), 90)
         progress_bar.progress(progress_val)
         log_box.code(f"VISITING: {url[:50]}...", language="bash")
-        
+        stats_box.metric("Scan Stats", f"{processed} visited / {len(leads_data)} leads")
+
         try:
             driver.set_page_load_timeout(10)
             driver.get(url)
             time.sleep(1)
-            
+
+            if is_blocked_title(driver.title):
+                errors += 1
+                if show_errors:
+                    error_box.warning(f"Blocked page detected: {driver.title[:60]}")
+                continue
+
             if record_screen:
                 path = f"{TEMP_IMG_FOLDER}/frame_{frame_count}.png"
                 driver.save_screenshot(path)
                 cctv_display.image(path, caption=f"LIVE FEED: {title[:30]}", use_container_width=True)
                 frame_count += 1
-            
-            # Extraction Logic (Simplified for brevity)
-            text = driver.find_element(By.TAG_NAME, "body").text
-            page_source = driver.page_source
-            
-            emails = list(set(re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', text)))
-            emails = [e for e in emails if not any(x in e for x in ['.png', '.jpg', 'wix', 'example'])]
-            phones = list(set(re.findall(r'(?:\+88|88)?(01[3-9]\d{8})', text.replace('-', '').replace(' ', ''))))
-            whatsapps = list(set(re.findall(r'wa\.me/(\d+)', page_source)))
-            
+
+            domain_filter = None
+            if filter_by_domain:
+                domain_filter = urllib.parse.urlparse(url).netloc.replace("www.", "")
+
+            emails, phones, whatsapps = extract_contacts(driver, domain_filter=domain_filter)
+
             if emails or phones or whatsapps:
                 leads_data.append({
                     "Company": title, "Website": url,
@@ -174,8 +218,11 @@ def run_spider_gui(keyword, max_leads_limit, record_screen):
                     "WhatsApp": ", ".join(whatsapps), "Status": "Verified"
                 })
                 st.toast(f"🎯 Hit: {title[:20]}", icon="✅")
-                
-        except: pass
+
+        except Exception as exc:
+            errors += 1
+            if show_errors:
+                error_box.warning(f"Error on {url[:40]}... {exc}")
 
     driver.quit()
     progress_bar.progress(100)
@@ -193,6 +240,8 @@ with st.sidebar:
     keyword = st.text_input("🎯 Target Keyword", "Software Companies in Dhaka")
     limit = st.slider("📊 Max Leads", 5, 200, 50)
     cctv = st.toggle("🎥 CCTV Mode", value=True)
+    filter_by_domain = st.toggle("🧹 Filter by Target Domain", value=True)
+    show_errors = st.toggle("🧾 Show Live Errors", value=False)
     st.markdown("---")
     
     if st.button("🚀 INITIATE SCAN"):
@@ -200,7 +249,7 @@ with st.sidebar:
             st.error("KEYWORD REQUIRED")
         else:
             with st.spinner("Initializing Cyber-Spider..."):
-                df = run_spider_gui(keyword, limit, cctv)
+                df = run_spider_gui(keyword, limit, cctv, filter_by_domain, show_errors)
                 if not df.empty:
                     df.to_csv(OUTPUT_FILE, index=False)
                     st.success("SCAN COMPLETE")
@@ -248,9 +297,9 @@ with tab2:
         c1, c2 = st.columns(2)
         with c1:
             # Clean data for charts
-            has_email = df['Emails'].notna().sum()
-            has_wa = df['WhatsApp'].notna().sum()
-            has_phone = df['Phones'].notna().sum()
+            has_email = df['Emails'].fillna("").str.len().gt(0).sum()
+            has_wa = df['WhatsApp'].fillna("").str.len().gt(0).sum()
+            has_phone = df['Phones'].fillna("").str.len().gt(0).sum()
             
             fig = px.pie(
                 names=["Emails", "WhatsApp", "Phone"],
