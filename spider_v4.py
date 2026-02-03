@@ -22,6 +22,7 @@ DIRECTORY_KEYWORDS = ["top", "best", "list", "companies", "directory", "ranking"
 
 # KEYWORDS THAT MEAN "WE GOT BLOCKED"
 BLOCKED_TITLES = ["checking your browser", "just a moment", "access denied", "security check", "challenge", "attention required", "403 forbidden"]
+EXCLUDED_EMAIL_PARTS = {".png", ".jpg", ".jpeg", ".gif", "sentry", "wix", "domain", "example", "support@f6s.com"}
 
 def setup_driver():
     chrome_options = Options()
@@ -57,20 +58,34 @@ def clean_url(url):
         except: pass
     return url
 
-def extract_contacts(driver):
+def normalize_phone(raw_phone):
+    digits = re.sub(r"\D", "", raw_phone)
+    if digits.startswith("88"):
+        digits = digits[2:]
+    if digits.startswith("0"):
+        digits = digits[1:]
+    return f"+88{digits}" if digits else ""
+
+def extract_contacts(driver, domain_filter=None):
     try:
         text = driver.find_element(By.TAG_NAME, "body").text
         page_source = driver.page_source
         
         emails = list(set(re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}', text)))
         # Filter out junk emails (images, support emails for the directory itself)
-        emails = [e for e in emails if not any(x in e for x in ['.png', '.jpg', 'gif', 'sentry', 'wix', 'domain', 'example', 'support@f6s.com'])]
+        emails = [e for e in emails if not any(x in e for x in EXCLUDED_EMAIL_PARTS)]
+        if domain_filter:
+            emails = [e for e in emails if e.lower().endswith(f"@{domain_filter}")]
 
         phones = list(set(re.findall(r'(?:\+88|88)?(01[3-9]\d{8})', text.replace('-', '').replace(' ', ''))))
+        phones = [normalize_phone(p) for p in phones]
+        phones = [p for p in phones if p]
         
         wa_links = re.findall(r'wa\.me/(\d+)', page_source)
         wa_api = re.findall(r'api\.whatsapp\.com/send\?phone=(\d+)', page_source)
         whatsapps = list(set(wa_links + wa_api))
+        whatsapps = [normalize_phone(p) for p in whatsapps]
+        whatsapps = [p for p in whatsapps if p]
         
         return emails, phones, whatsapps
     except:
@@ -171,7 +186,8 @@ def smart_spider(initial_query):
 
                 # CHECK 3: IT'S A COMPANY SITE
                 else:
-                    emails, phones, whatsapps = extract_contacts(driver)
+                    domain_filter = current_domain.replace("www.", "")
+                    emails, phones, whatsapps = extract_contacts(driver, domain_filter=domain_filter)
                     
                     if not emails:
                         try:

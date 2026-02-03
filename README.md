@@ -8,3 +8,8 @@
 3. Type this command:
    ```bash
    pip install -r requirements.txt && sudo apt update && sudo apt install chromium-driver -y && streamlit run dashboard_pro.py
+   ```
+
+### Tips:
+- Enable "Filter by Target Domain" to reduce unrelated emails on directory pages.
+- Turn on "Show Live Errors" if you want to see blocked pages or fetch errors while scanning.
